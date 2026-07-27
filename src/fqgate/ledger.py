@@ -126,27 +126,5 @@ class Ledger:
         self.con.execute("DROP TABLE IF EXISTS staging")
         self.con.commit()
 
-    def known_fingerprints(self, fingerprints: list[str]) -> set[str]:
-        if not fingerprints:
-            return set()
-        out: set[str] = set()
-        CHUNK = 500  # SQLite parameter limit safety
-        for i in range(0, len(fingerprints), CHUNK):
-            batch = fingerprints[i:i + CHUNK]
-            marks = ",".join("?" for _ in batch)
-            rows = self.con.execute(
-                f"SELECT fingerprint FROM row_fingerprints WHERE fingerprint IN ({marks})",
-                batch,
-            ).fetchall()
-            out.update(r[0] for r in rows)
-        return out
-
-    def record_fingerprints(self, fingerprints: list[str], file_hash: str) -> None:
-        self.con.executemany(
-            "INSERT OR IGNORE INTO row_fingerprints VALUES (?, ?)",
-            ((fp, file_hash) for fp in fingerprints),
-        )
-        self.con.commit()
-
     def close(self) -> None:
         self.con.close()
