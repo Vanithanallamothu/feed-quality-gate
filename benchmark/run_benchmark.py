@@ -59,10 +59,24 @@ def bench_size(rows: int, runs: int, workdir: Path) -> dict:
         shutil.copy(src, inbox / "feed.csv")
         shutil.copy(str(src) + ".manifest.json",
                     inbox / "feed.csv.manifest.json")
-        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        # Peak RSS must be measured on the GATE PROCESS ALONE. The first
+        # version of this benchmark used RUSAGE_CHILDREN, which lumps the
+        # data generator (which holds the whole feed in memory) together
+        # with the gate, and pointed a memory investigation at the wrong
+        # process entirely. The gate child reports its own RUSAGE_SELF
+        # high-water mark at exit.
+        rss_file = rundir / "gate_rss_kb"
+        runner = (
+            "import atexit, resource, runpy, sys\n"
+            f"out = {str(rss_file)!r}\n"
+            "atexit.register(lambda: open(out, 'w').write(\n"
+            "    str(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)))\n"
+            "sys.argv = ['fqgate'] + sys.argv[1:]\n"
+            "runpy.run_module('fqgate.cli', run_name='__main__')\n"
+        )
         t0 = time.perf_counter()
         run = subprocess.run(
-            [sys.executable, "-m", "fqgate.cli", "process",
+            [sys.executable, "-c", runner, "process",
              "--inbox", str(inbox),
              "--accepted", str(rundir / "ok"),
              "--quarantine", str(rundir / "bad"),
@@ -70,8 +84,8 @@ def bench_size(rows: int, runs: int, workdir: Path) -> dict:
             capture_output=True, text=True,
         )
         timings.append(time.perf_counter() - t0)
-        after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-        peak_rss_mb = max(peak_rss_mb, max(before, after) / 1024)
+        if rss_file.exists():
+            peak_rss_mb = max(peak_rss_mb, int(rss_file.read_text()) / 1024)
         if run.returncode != 0:
             raise RuntimeError(run.stderr[-400:])
         if not (rundir / "ok" / "feed.csv").exists():
