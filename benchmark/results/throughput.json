@@ -1,0 +1,58 @@
+{
+  "environment": {
+    "python": "3.11.15",
+    "platform": "Linux-6.18.5-x86_64-with-glibc2.39",
+    "cpu_count": 2,
+    "note": "end-to-end gate run: hash, manifest, 4 chunked check passes, ledger writes, file moves, verdict writes; fresh ledger per run"
+  },
+  "results": [
+    {
+      "rows": 100000,
+      "file_mb": 7.0,
+      "runs": 3,
+      "p50_seconds": 2.063,
+      "p95_seconds": 2.144,
+      "p99_seconds": 2.151,
+      "mean_rows_per_second": 47781,
+      "mean_mb_per_second": 3.3,
+      "peak_child_rss_mb": 135.2,
+      "all_timings_seconds": [
+        2.153,
+        2.063,
+        2.063
+      ]
+    },
+    {
+      "rows": 1000000,
+      "file_mb": 69.6,
+      "runs": 3,
+      "p50_seconds": 20.253,
+      "p95_seconds": 20.549,
+      "p99_seconds": 20.575,
+      "mean_rows_per_second": 49724,
+      "mean_mb_per_second": 3.5,
+      "peak_child_rss_mb": 599.9,
+      "all_timings_seconds": [
+        20.253,
+        19.499,
+        20.581
+      ]
+    },
+    {
+      "rows": 3000000,
+      "file_mb": 208.7,
+      "runs": 3,
+      "p50_seconds": 64.736,
+      "p95_seconds": 64.805,
+      "p99_seconds": 64.811,
+      "mean_rows_per_second": 46636,
+      "mean_mb_per_second": 3.2,
+      "peak_child_rss_mb": 1776.7,
+      "all_timings_seconds": [
+        63.437,
+        64.736,
+        64.812
+      ]
+    }
+  ]
+}
