@@ -20,6 +20,11 @@ from pathlib import Path
 class Ledger:
     def __init__(self, path: str | Path):
         self.con = sqlite3.connect(str(path))
+        # WAL keeps readers cheap; NORMAL sync is safe with WAL for this
+        # workload (a redelivered feed is caught by file hash even if the
+        # last ledger write is lost in a power cut).
+        self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.execute("PRAGMA synchronous=NORMAL")
         self.con.execute(
             """
             CREATE TABLE IF NOT EXISTS files (
@@ -63,6 +68,62 @@ class Ledger:
             (file_hash, file_name, verdict,
              time.strftime("%Y-%m-%dT%H:%M:%S%z")),
         )
+        self.con.commit()
+
+    # -- Staged fingerprints: bounded-memory duplicate detection ---------
+    # The duplicate check stages (fingerprint, txn_id) rows per chunk into
+    # a staging table instead of holding millions of hashes in Python
+    # sets. SQLite does the set arithmetic; peak memory stays at chunk
+    # size regardless of feed size (measured in benchmark/results/).
+
+    def begin_staging(self) -> None:
+        self.con.execute("DROP TABLE IF EXISTS staging")
+        self.con.execute(
+            "CREATE TABLE staging (fingerprint TEXT NOT NULL, txn_id TEXT)"
+        )
+
+    def stage_fingerprints(self, rows: list[tuple[str, str]]) -> None:
+        self.con.executemany("INSERT INTO staging VALUES (?, ?)", rows)
+
+    def staged_within_duplicates(self) -> tuple[int, list[dict]]:
+        total, distinct = self.con.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT fingerprint) FROM staging"
+        ).fetchone()
+        dupes = int(total - distinct)
+        samples = [
+            {"txn_id": r[0], "occurrences": r[1]}
+            for r in self.con.execute(
+                "SELECT MIN(txn_id), COUNT(*) FROM staging "
+                "GROUP BY fingerprint HAVING COUNT(*) > 1 LIMIT 10"
+            ).fetchall()
+        ]
+        return dupes, samples
+
+    def staged_cross_duplicates(self) -> tuple[int, list[dict]]:
+        n = self.con.execute(
+            "SELECT COUNT(*) FROM staging s "
+            "WHERE EXISTS (SELECT 1 FROM row_fingerprints r "
+            "WHERE r.fingerprint = s.fingerprint)"
+        ).fetchone()[0]
+        samples = [
+            {"txn_id": r[0], "first_seen_in": r[1]}
+            for r in self.con.execute(
+                "SELECT s.txn_id, r.file_hash FROM staging s "
+                "JOIN row_fingerprints r ON r.fingerprint = s.fingerprint LIMIT 10"
+            ).fetchall()
+        ]
+        return int(n), samples
+
+    def commit_staged(self, file_hash: str) -> None:
+        self.con.execute(
+            "INSERT OR IGNORE INTO row_fingerprints "
+            "SELECT DISTINCT fingerprint, ? FROM staging", (file_hash,)
+        )
+        self.con.execute("DROP TABLE IF EXISTS staging")
+        self.con.commit()
+
+    def discard_staged(self) -> None:
+        self.con.execute("DROP TABLE IF EXISTS staging")
         self.con.commit()
 
     def known_fingerprints(self, fingerprints: list[str]) -> set[str]:

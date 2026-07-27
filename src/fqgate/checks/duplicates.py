@@ -8,8 +8,13 @@ are stripped before hashing.
 Within-file duplicates catch extraction bugs (the same transaction
 emitted twice). Cross-file duplicates catch the operationally nastier
 case: yesterday's file redelivered with today's name, or overlapping
-incremental extracts. Cross-file checking uses the ledger of accepted
-row fingerprints.
+incremental extracts.
+
+Memory design: fingerprints are staged into a SQLite table chunk by
+chunk and the set arithmetic happens in SQL. The first implementation
+held every fingerprint in Python sets and lists; the benchmark showed
+peak RSS growing linearly to 1.8 GB at 3M rows, which defeats chunked
+reading entirely. With staging, peak memory is bounded by chunk size.
 """
 
 from __future__ import annotations
@@ -47,43 +52,36 @@ def fingerprint_frame(chunk: pd.DataFrame, columns: list[str]) -> pd.Series:
 
 
 def duplicates_check(chunks: Iterable[pd.DataFrame], cfg: Config,
-                     ledger: Ledger) -> tuple[CheckResult, list[str]]:
-    """Returns (result, all_fingerprints_in_file_order)."""
-    seen: set[str] = set()
-    within = 0
-    cross = 0
-    all_fps: list[str] = []
-    samples: list = []
+                     ledger: Ledger) -> CheckResult:
+    """Stage fingerprints into the ledger and report duplicate counts.
 
+    Leaves the staging table in place: the gate commits it to the
+    accepted-rows ledger on accept, or discards it on reject.
+    """
+    ledger.begin_staging()
+    rows = 0
     for chunk in chunks:
         fps = fingerprint_frame(chunk, cfg.fingerprint_columns)
-        for idx, fp in fps.items():
-            all_fps.append(fp)
-            if fp in seen:
-                within += 1
-                if len(samples) < 10:
-                    samples.append(chunk.loc[idx].to_dict())
-            seen.add(fp)
-        if cfg.cross_file_duplicates != "off":
-            hits = ledger.known_fingerprints(list(set(fps)))
-            if hits:
-                cross += int(fps.isin(hits).sum())
-                if len(samples) < 10:
-                    samples.extend(chunk[fps.isin(hits)].head(3).to_dict("records"))
+        txn_ids = chunk.get("txn_id", pd.Series("", index=chunk.index)).astype(str)
+        ledger.stage_fingerprints(list(zip(fps.tolist(), txn_ids.tolist(), strict=True)))
+        rows += len(chunk)
+
+    within, samples = ledger.staged_within_duplicates()
+    cross = 0
+    if cfg.cross_file_duplicates != "off":
+        cross, cross_samples = ledger.staged_cross_duplicates()
+        samples = (samples + cross_samples)[:10]
 
     severity = "warn" if (within == 0 and cfg.cross_file_duplicates == "warn") else "reject"
     passed = within == 0 and (cross == 0 or cfg.cross_file_duplicates == "off")
-    return (
-        CheckResult(
-            name="duplicates",
-            passed=passed,
-            severity=severity,
-            stats={
-                "rows": len(all_fps),
-                "within_file_duplicates": within,
-                "cross_file_duplicates": cross,
-            },
-            samples=samples,
-        ),
-        all_fps,
+    return CheckResult(
+        name="duplicates",
+        passed=passed,
+        severity=severity,
+        stats={
+            "rows": rows,
+            "within_file_duplicates": within,
+            "cross_file_duplicates": cross,
+        },
+        samples=samples,
     )

@@ -64,10 +64,10 @@ def process_feed(feed: Path, accepted_dir: Path, quarantine_dir: Path,
             return _quarantine(feed, quarantine_dir, verdict_doc, ledger, file_hash,
                                reason="schema check failed", results=results)
         results.append(control_totals_check(read_chunks(feed, cfg), manifest, cfg))
-        dup_result, fingerprints = duplicates_check(read_chunks(feed, cfg), cfg, ledger)
-        results.append(dup_result)
+        results.append(duplicates_check(read_chunks(feed, cfg), cfg, ledger))
         results.append(outliers_check(read_chunks(feed, cfg), cfg))
     except (OSError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        ledger.discard_staged()
         return _quarantine(feed, quarantine_dir, verdict_doc, ledger, file_hash,
                            reason=f"unreadable feed: {exc}")
 
@@ -79,6 +79,7 @@ def process_feed(feed: Path, accepted_dir: Path, quarantine_dir: Path,
     if rejecting:
         verdict_doc["verdict"] = "rejected"
         verdict_doc["failed_checks"] = [r.name for r in rejecting]
+        ledger.discard_staged()
         _move_with_manifest(feed, quarantine_dir)
         _write_verdict(quarantine_dir, feed.name, verdict_doc)
         ledger.record_file(file_hash, feed.name, "rejected")
@@ -91,7 +92,9 @@ def process_feed(feed: Path, accepted_dir: Path, quarantine_dir: Path,
         _write_verdict(accepted_dir, feed.name, verdict_doc)
         ledger.record_file(file_hash, feed.name, "accepted")
         if cfg.cross_file_duplicates != "off":
-            ledger.record_fingerprints(fingerprints, file_hash)
+            ledger.commit_staged(file_hash)
+        else:
+            ledger.discard_staged()
         logger.info("feed accepted", extra=ctx(
             feed=feed.name, warnings=verdict_doc["warnings"],
             elapsed_seconds=round(time.perf_counter() - t0, 3)))

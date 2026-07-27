@@ -82,21 +82,23 @@ def test_fingerprint_canonicalizes_amount_formats():
 
 def test_duplicates_within_file(cfg, ledger):
     rows = [base_row(i) for i in range(100)] + [base_row(5)]
-    r, fps = duplicates_check(chunks_of(rows), cfg, ledger)
+    r = duplicates_check(chunks_of(rows), cfg, ledger)
     assert not r.passed
     assert r.stats["within_file_duplicates"] == 1
-    assert len(fps) == 101
+    assert r.samples[0]["txn_id"] == base_row(5)["txn_id"]
 
 
 def test_duplicates_cross_file(cfg, ledger):
     rows_a = [base_row(i) for i in range(100)]
-    _, fps_a = duplicates_check(chunks_of(rows_a), cfg, ledger)
-    ledger.record_fingerprints(fps_a, "hash_a")
+    r_a = duplicates_check(chunks_of(rows_a), cfg, ledger)
+    assert r_a.passed
+    ledger.commit_staged("hash_a")
 
     rows_b = [base_row(i) for i in range(90, 120)]  # 10 overlapping rows
-    r, _ = duplicates_check(chunks_of(rows_b), cfg, ledger)
+    r = duplicates_check(chunks_of(rows_b), cfg, ledger)
     assert not r.passed
     assert r.stats["cross_file_duplicates"] == 10
+    assert r.samples[0]["first_seen_in"] == "hash_a"
 
 
 def test_outliers_flags_extreme_amounts(cfg):
